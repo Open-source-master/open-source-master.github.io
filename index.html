@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Google Cast Device Connector</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      background-color: #f4f4f9;
+      color: #333;
+    }
+    .card {
+      background: white;
+      padding: 2rem;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+      text-align: center;
+      max-width: 440px;
+      width: 90%;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      margin: 1rem 0;
+      min-height: 48px;
+    }
+    google-cast-launcher {
+      width: 48px;
+      height: 48px;
+      display: inline-block;
+      cursor: pointer;
+      --connected-color: #1a73e8;
+      --disconnected-color: #5f6368;
+    }
+    button {
+      background-color: #1a73e8;
+      color: white;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover {
+      background-color: #1557b0;
+    }
+    button:disabled {
+      background-color: #ccc;
+      cursor: not-allowed;
+    }
+    #status {
+      margin-top: 0.5rem;
+      font-weight: 600;
+      color: #222;
+    }
+    #log {
+      margin-top: 1.25rem;
+      padding: 0.75rem;
+      background: #1e1e1e;
+      color: #a6e22e;
+      font-family: monospace;
+      font-size: 0.78rem;
+      text-align: left;
+      border-radius: 6px;
+      max-height: 140px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+
+  <!-- 1. Define the Cast callback BEFORE loading cast_sender.js -->
+  <script>
+    window.__castReady = false;
+    window['__onGCastApiAvailable'] = function(isAvailable) {
+      window.__castReady = isAvailable;
+      window.dispatchEvent(new CustomEvent('cast-api-ready', { detail: { isAvailable } }));
+    };
+  </script>
+  <script src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1" async></script>
+</head>
+<body>
+
+  <div class="card">
+    <h2>Connect to Google Cast</h2>
+    <p>Click the Cast icon or button below to scan for and connect to Cast devices on your Wi-Fi.</p>
+    
+    <div class="controls">
+      <!-- Native Google Cast Web Component (auto-hides when no devices are found) -->
+      <google-cast-launcher id="castbutton"></google-cast-launcher>
+      <!-- Fallback button so you can always trigger the Cast picker manually -->
+      <button id="manualCastBtn" disabled>Open Cast Picker</button>
+    </div>
+    
+    <div id="status">Initializing Cast SDK...</div>
+    <div id="log"></div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    const manualBtn = document.getElementById('manualCastBtn');
+    let apiInitialized = false;
+
+    function log(msg) {
+      const time = new Date().toLocaleTimeString();
+      logEl.textContent += `[${time}] ${msg}\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    log(`Origin: ${window.location.origin} (protocol: ${window.location.protocol})`);
+    if (window.location.protocol === 'file:') {
+      log('WARNING: Google Cast SDK blocks file:// origins. Serve via http://localhost or https://.');
+    }
+    if (window.self !== window.top) {
+      log('WARNING: Running inside an iframe. Parent iframe needs allow="presentation".');
+    }
+
+    function setupCast() {
+      if (apiInitialized) return;
+      apiInitialized = true;
+
+      try {
+        const castContext = cast.framework.CastContext.getInstance();
+
+        castContext.setOptions({
+          receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+          autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED
+        });
+
+        manualBtn.disabled = false;
+        updateStatus(castContext.getCastState());
+
+        castContext.addEventListener(
+          cast.framework.CastContextEventType.CAST_STATE_CHANGED,
+          (event) => updateStatus(event.castState)
+        );
+
+        log('CastContext initialized successfully.');
+      } catch (err) {
+        statusEl.textContent = 'Error initializing CastContext.';
+        log(`Error: ${err.message || err}`);
+      }
+    }
+
+    function updateStatus(state) {
+      log(`Cast state changed -> ${state}`);
+      switch (state) {
+        case cast.framework.CastState.NO_DEVICES_AVAILABLE:
+          statusEl.textContent = 'No Cast devices found on this network.';
+          break;
+        case cast.framework.CastState.NOT_CONNECTED:
+          statusEl.textContent = 'Devices available! Click Cast to connect.';
+          break;
+        case cast.framework.CastState.CONNECTING:
+          statusEl.textContent = 'Connecting to device...';
+          break;
+        case cast.framework.CastState.CONNECTED: {
+          const session = cast.framework.CastContext.getInstance().getCurrentSession();
+          const deviceName = session ? session.getCastDevice().friendlyName : 'Device';
+          statusEl.textContent = `Connected to: ${deviceName}`;
+          break;
+        }
+      }
+    }
+
+    // Manual trigger if <google-cast-launcher> is hidden or unresponsive
+    manualBtn.addEventListener('click', () => {
+      try {
+        const castContext = cast.framework.CastContext.getInstance();
+        castContext.requestSession().then(
+          () => log('Session started!'),
+          (errCode) => log(`Session request cancelled or failed: ${errCode}`)
+        );
+      } catch (err) {
+        log(`requestSession error: ${err.message || err}`);
+      }
+    });
+
+    // Listen for callback event OR check if it already fired before this script ran
+    if (window.__castReady) {
+      setupCast();
+    } else {
+      window.addEventListener('cast-api-ready', (e) => {
+        if (e.detail.isAvailable) {
+          setupCast();
+        } else {
+          statusEl.textContent = 'Google Cast API is not available in this browser.';
+          log('__onGCastApiAvailable returned false.');
+        }
+      });
+    }
+
+    // Timeout diagnostic
+    setTimeout(() => {
+      if (!apiInitialized) {
+        statusEl.textContent = 'Cast SDK timed out. Check the log below.';
+        log('Timed out waiting for __onGCastApiAvailable. Ensure you are using Chrome on https:// or http://localhost and gstatic.com is not blocked.');
+      }
+    }, 4000);
+  </script>
+
+</body>
+</html>
