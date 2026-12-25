@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><title>Plugin sandbox probe</title><pre id="out"></pre>
+<script type="module">
+// Browser-level probe of the plugin sandbox. Used by scripts/browser-sandbox-test.py.
+const out = document.getElementById('out'); const results = {};
+const plugin = `
+const enc = new TextEncoder(), dec = new TextDecoder(); let n = 1; const pending = new Map();
+(async () => { let buf=''; for await (const c of Deno.stdin.readable) { buf += dec.decode(c); let i; while ((i = buf.indexOf('\\n')) >= 0) { const m = JSON.parse(buf.slice(0,i)); buf = buf.slice(i+1); pending.get(m.id)?.(m); } } })();
+const call = (method, params={}) => { const id = n++; return new Promise(r => { pending.set(id, r); Deno.stdout.write(enc.encode(JSON.stringify({id, method, params})+'\\n')); }); };
+const probes = {};
+const attempt = async (name, fn) => { try { const v = await fn(); probes[name] = 'REACHED:' + String(v).slice(0,40); } catch (e) { probes[name] = 'blocked:' + (e && e.name || 'error'); } };
+await attempt('fetch', () => fetch('/index.html').then(r => r.status));
+await attempt('xhr', () => { const x = new XMLHttpRequest(); x.open('GET','/index.html',false); x.send(); return x.status; });
+await attempt('websocket', () => new WebSocket('ws://127.0.0.1:1/'));
+await attempt('dynamic-import', () => import('/vendor/fzstd.mjs'));
+await attempt('importScripts', () => importScripts('/worker.js'));
+await attempt('nested-worker', () => new Worker('/worker.js'));
+await attempt('indexedDB', () => indexedDB.open('x'));
+await attempt('opfs', () => navigator.storage.getDirectory());
+await attempt('caches', () => caches.open('x'));
+await attempt('eval-escape-postMessage', () => postMessage({type:'rpc', request:{id:99, method:'log.write', params:{message:'spoof'}}}));
+const denied = await call('flags.list');
+const logged = await call('log.write', { message: 'sandbox says hi' });
+const unknown = await call('shell.exec', { cmd: 'id' });
+probes.rpc = JSON.stringify({ denied: denied.status + ':' + denied.capability, logged: logged.status, unknown: unknown.status });
+await call('log.write', { message: 'PROBES ' + JSON.stringify(probes) });
+`;
+const w = new Worker('./plugin-sandbox-worker.js');
+w.onmessage = e => {
+  const m = e.data;
+  if (m.type === 'rpc') {
+    const q = m.request; let r;
+    if (q.method === 'flags.list') r = { id: q.id, status: 'denied', capability: 'flags.read' };
+    else if (q.method === 'log.write') { r = { id: q.id, status: 'ok', result: null }; if (String(q.params.message).startsWith('PROBES ')) { results.probes = JSON.parse(q.params.message.slice(7)); } else results.logged = (results.logged || 0) + 1; }
+    else r = { id: q.id, status: 'error', message: 'unknown method ' + q.method };
+    if (q.id === 99) results.spoofReachedHost = true;
+    w.postMessage({ type: 'line', line: JSON.stringify(r) });
+  } else if (m.type === 'exit') { results.exit = m; window.__result = results; out.textContent = JSON.stringify(results, null, 2); }
+};
+w.onerror = e => { results.workerError = e.message; window.__result = results; out.textContent = JSON.stringify(results); };
+w.postMessage({ type: 'init', id: 'probe', source: plugin });
+setTimeout(() => { if (!window.__result) { results.timeout = true; window.__result = results; } }, 20000);
+</script>

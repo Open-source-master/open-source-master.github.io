@@ -1,0 +1,7 @@
+{
+  "plugins": [
+    "flag-inspector",
+    "hide-gui",
+    "fps-flex"
+  ]
+}

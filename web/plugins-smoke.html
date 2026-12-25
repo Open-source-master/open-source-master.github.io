@@ -1,0 +1,41 @@
+<!doctype html><meta charset="utf-8"><title>Plugin host smoke test</title><pre id="out">running…</pre>
+<script type="module">
+// Real-browser test: installs a .tar.zst plugin into OPFS, starts it and the built-in plugins in
+// sandbox workers through the real PluginRuntime, then revokes a grant live. Driven by
+// scripts/browser-plugins-test.py.
+import { BrowserStore, PROFILE_ROOT, PLUGIN_ROOT } from './browser-store.js';
+import { PluginRegistry, Broker } from './plugin-host.js';
+import { PluginRuntime } from './plugin-runtime.js';
+const result = { logs: [], flagsSet: [], statuses: [] };
+try {
+  const store = new BrowserStore();
+  for (const root of [PROFILE_ROOT, PLUGIN_ROOT]) { try { await store.remove(root, true); } catch {} }
+  await store.ensureProfile('default');
+  const registry = new PluginRegistry(store);
+  const installed = await registry.install(new Uint8Array(await (await fetch('/testdata/plugin-good.tar.zst')).arrayBuffer()));
+  result.installed = installed.manifest.id;
+  const env = { flags: async () => [{ key: 'FFlagDebugDisplayFPS', value: 'false', source: 'profile' }], setFlags: async (id, v) => result.flagsSet.push([id, v]),
+    log: async (id, line) => result.logs.push(`${id}: ${line}`), notify: async () => {}, openUrl: async () => {}, state: async () => ({}),
+    settings: { get: async () => null, set: async () => {} }, preferences: async () => ({}) };
+  const broker = new Broker(env); const handle = broker.handle.bind(broker);
+  broker.handle = async (plugin, request) => { const r = await handle(plugin, request); result.statuses.push(`${plugin.id}:${request.method}:${r.status}`); return r; };
+  const manifests = Object.fromEntries((await registry.list()).map(p => [p.id, p.manifest]));
+  await registry.setGrants('default', manifests['hello-plugin'], ['log']);
+  await registry.setGrants('default', manifests['flag-inspector'], ['flags.read', 'log']);
+  await registry.setGrants('default', manifests['hide-gui'], ['flags.write', 'settings.read', 'log']);
+  const runtime = new PluginRuntime({ registry, broker, store });
+  await runtime.startProfile('default');
+  const wait = async (cond, ms = 8000) => { const t = Date.now(); while (!cond() && Date.now() - t < ms) await new Promise(r => setTimeout(r, 100)); };
+  await wait(() => result.logs.some(l => l.startsWith('hello-plugin:')));
+  result.states = Object.fromEntries(['hello-plugin', 'flag-inspector', 'hide-gui', 'fps-flex'].map(id => [id, runtime.status(id)]));
+  // Revoke the grant while it runs: the plugin is restarted and its next log call is denied.
+  const before = result.logs.filter(l => l.startsWith('hello-plugin:')).length;
+  await registry.setGrants('default', manifests['hello-plugin'], []); await runtime.reconcile();
+  await wait(() => result.statuses.includes('hello-plugin:log.write:denied'));
+  result.helloLogsAfterRevoke = result.logs.filter(l => l.startsWith('hello-plugin:')).length - before;
+  result.deniedAfterRevoke = result.statuses.includes('hello-plugin:log.write:denied');
+  runtime.stopAll(); result.stoppedAll = runtime.running.size === 0;
+  for (const root of [PROFILE_ROOT, PLUGIN_ROOT]) { try { await store.remove(root, true); } catch {} }
+} catch (error) { result.error = String(error && error.stack || error); }
+window.__result = result; document.getElementById('out').textContent = JSON.stringify(result, null, 1);
+</script>
